@@ -1,0 +1,36 @@
+const express = require('express');
+const app = express();
+const PORT = process.env.PORT || 3000;
+
+app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
+
+// Health check
+app.get('/', (req, res) => {
+  res.send('VoiceCollect webhook is live');
+});
+
+// Vonage Answer URL — must return an NCCO
+app.all('/webhooks/answer', (req, res) => {
+  console.log('Answer webhook received:', req.method, req.query, req.body);
+
+  const ncco = [
+    {
+      action: 'talk',
+      text: 'Hello. This is Voice Collect. How can I help you today?',
+      voiceName: 'Amy'
+    }
+  ];
+
+  res.json(ncco);
+});
+
+// Vonage Event URL
+app.all('/webhooks/event', (req, res) => {
+  console.log('Event webhook received:', req.method, req.query, req.body);
+  res.status(204).send();
+});
+
+app.listen(PORT, () => {
+  console.log(`Server running on port ${PORT}`);
+});
