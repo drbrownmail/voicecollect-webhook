@@ -100,22 +100,61 @@ async function aiAgentReply({ transcript, state }) {
   const a = state.account;
   const t = String(transcript || "").toLowerCase();
 
-  if (/(how much|balance|owe|amount)/.test(t))
-    return { intent: "balance", reply: `Your current balance with ${a.creditor} is ${a.balance.toFixed(2)} dollars. Would you like to hear payment options?` };
+  // Track what we've already covered so we don't repeat
+  state.offered = state.offered || {};
 
-  if (/(option|plan|installment|payment|pay)/.test(t))
-    return { intent: "payment_options", reply: "You can pay in full, or set up a monthly plan. Which works better for you?" };
+  if (/(how much|balance|owe|amount)/.test(t) && !state.offered.balance) {
+    state.offered.balance = true;
+    return {
+      intent: "balance",
+      reply: `Your current balance with ${a.creditor} is ${a.balance.toFixed(2)} dollars. Would you like payment options?`
+    };
+  }
 
-  if (/(will pay|i'll pay|can pay|pay in full|monthly|plan works)/.test(t))
-    return { intent: "promise_to_pay", reply: "Great. I'll note that, and we'll send a secure payment link. Is there anything else I can help with?" };
+  if (/(option|plan|installment|payment plan|pay)/.test(t) && !state.offered.options) {
+    state.offered.options = true;
+    return {
+      intent: "payment_options",
+      reply: "You can pay the full balance today, or set up a monthly payment plan. Which would you prefer?"
+    };
+  }
 
-  if (/(call me back|later|busy|not a good time)/.test(t))
-    return { intent: "callback", reply: "No problem. What day and time is best to reach you?" };
+  if (/(full|pay in full|all of it|pay it all)/.test(t)) {
+    state.outcome = "promise_to_pay";
+    return {
+      intent: "promise_to_pay",
+      reply: "Great, paying in full. I'll note that and we'll send a secure payment link. Anything else I can help with?"
+    };
+  }
 
-  if (/(bye|that's all|nothing else|no thanks)/.test(t))
-    return { intent: "end", reply: "Thank you for your time today." };
+  if (/(monthly|plan|installment|payment plan)/.test(t) && state.offered.options) {
+    state.outcome = "promise_to_pay";
+    return {
+      intent: "promise_to_pay",
+      reply: "Sounds good. A monthly plan works. I'll note that and we'll send payment details. Anything else?"
+    };
+  }
 
-  return { intent: "continue", reply: "I can tell you your balance, go over payment options, or set up a payment plan. What would you like to do?" };
+  if (/(call me back|later|busy|not a good time|callback)/.test(t)) {
+    state.outcome = "callback_requested";
+    return {
+      intent: "callback",
+      reply: "No problem. What day and time works best for a callback?"
+    };
+  }
+
+  if (/(bye|that's all|nothing else|no thanks|goodbye|done)/.test(t)) {
+    return {
+      intent: "end",
+      reply: "Thank you for your time today."
+    };
+  }
+
+  // Fallback that moves the conversation forward
+  return {
+    intent: "continue",
+    reply: "I can share your balance, set up a payment plan, or schedule a callback. What would you like to do?"
+  };
 }
 
 app.get("/", (req, res) => res.send("VoiceCollect webhook v2 is running"));
