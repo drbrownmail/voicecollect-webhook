@@ -127,11 +127,21 @@ async function aiAgentReply({ transcript, state }) {
     };
   }
 
-  if (/(monthly|plan|installment|payment plan)/.test(t) && state.offered.options) {
+  if (/(monthly|plan|installment|payment plan)/.test(t) && state.offered.options && !state.offered.monthlyAmount) {
+    state.offered.monthlyAmount = true;
+    // Simple example calculation — replace with real logic later
+    const monthly = Math.ceil(a.balance / 6);
+    return {
+      intent: "monthly_amount",
+      reply: `A typical 6-month plan would be about ${monthly} dollars per month. Would you like to set that up?`
+    };
+  }
+
+  if (/(yes|set it up|that works|okay|sure)/.test(t) && state.offered.monthlyAmount) {
     state.outcome = "promise_to_pay";
     return {
       intent: "promise_to_pay",
-      reply: "Sounds good. A monthly plan works. I'll note that and we'll send payment details. Anything else?"
+      reply: "Perfect. I've noted a monthly plan. We'll send the payment details shortly. Anything else I can help with?"
     };
   }
 
@@ -156,7 +166,6 @@ async function aiAgentReply({ transcript, state }) {
     reply: "I can share your balance, set up a payment plan, or schedule a callback. What would you like to do?"
   };
 }
-
 app.get("/", (req, res) => res.send("VoiceCollect webhook v2 is running"));
 
 app.all("/webhooks/answer", async (req, res) => {
