@@ -343,10 +343,22 @@ app.post("/webhooks/input", async (req, res) => {
   return reply(endCall(state, "Thank you. Goodbye.", "ended"));
 });
 
-app.all("/webhooks/event", (req, res) => {
+app.all("/webhooks/event", async (req, res) => {
   const e = { ...req.query, ...req.body };
-  log("call_event", { uuid: e.uuid, status: e.status, direction: e.direction, from: mask(e.from), to: mask(e.to), duration: e.duration });
+  log("call_event", {
+    uuid: e.uuid, status: e.status, direction: e.direction,
+    from: mask(e.from), to: mask(e.to), duration: e.duration
+  });
   res.sendStatus(200);
+
+  if (["completed", "failed", "rejected", "busy", "timeout", "unanswered", "cancelled"].includes(e.status)) {
+    const state = calls.get(e.uuid);
+    if (state) {
+      state.outcome = state.outcome || e.status;
+      await sendCallSummary(state, { durationSec: Number(e.duration || 0), finalStatus: e.status });
+      calls.delete(e.uuid);
+    }
+  }
 });
 
 app.listen(PORT, () => log("server_started", { port: PORT, baseUrl: BASE_URL }));
