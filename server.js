@@ -49,6 +49,8 @@ const app = express();
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
+const { registerOutbound, pendingAccounts } = require("./outbound");
+
 const PORT = process.env.PORT || 3000;
 const BASE_URL = (process.env.BASE_URL || "https://voicecollect-webhook.onrender.com").replace(/\/$/, "");
 const COMPANY = process.env.COMPANY_NAME || "VoiceCollect";
@@ -225,7 +227,7 @@ app.all("/webhooks/answer", async (req, res) => {
   log("call_answer", { uuid, direction, consumer: mask(consumerPhone) });
 
   try {
-    const account = await findAccountByPhone(consumerPhone);
+    const account = pendingAccounts.get(uuid) || await findAccountByPhone(consumerPhone);
     const gate = await complianceGate({ account, channel: "voice", direction });
 
     if (!gate.allowed) {
@@ -370,5 +372,7 @@ app.all("/webhooks/event", async (req, res) => {
     }
   }
 });
+registerOutbound(app, { complianceGate, log, mask, BASE_URL });
+
 
 app.listen(PORT, () => log("server_started", { port: PORT, baseUrl: BASE_URL }));
