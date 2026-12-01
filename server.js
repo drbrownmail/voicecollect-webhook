@@ -100,8 +100,8 @@ async function aiAgentReply({ transcript, state }) {
   const a = state.account;
   const t = String(transcript || "").toLowerCase();
 
-  // Track what we've already covered so we don't repeat
   state.offered = state.offered || {};
+  state.callback = state.callback || {};
 
   if (/(how much|balance|owe|amount)/.test(t) && !state.offered.balance) {
     state.offered.balance = true;
@@ -129,7 +129,6 @@ async function aiAgentReply({ transcript, state }) {
 
   if (/(monthly|plan|installment|payment plan|3 month|three month)/.test(t) && state.offered.options && !state.offered.monthlyAmount) {
     state.offered.monthlyAmount = true;
-    // 3-month plan only (initial offer)
     const monthly = Math.ceil(a.balance / 3);
     return {
       intent: "monthly_amount",
@@ -145,11 +144,29 @@ async function aiAgentReply({ transcript, state }) {
     };
   }
 
-  if (/(call me back|later|busy|not a good time|callback)/.test(t)) {
+  // --- Callback flow ---
+  if (/(call me back|later|busy|not a good time|callback)/.test(t) && !state.callback.askedPhone) {
+    state.callback.askedPhone = true;
     state.outcome = "callback_requested";
     return {
       intent: "callback",
-      reply: "No problem. What day and time works best for a callback?"
+      reply: "Sure, I can have someone call you back. What is the best phone number to reach you?"
+    };
+  }
+
+  if (state.callback.askedPhone && !state.callback.phone && /\d{7,}/.test(t.replace(/\D/g, ""))) {
+    state.callback.phone = t.replace(/\D/g, "").slice(-10);
+    return {
+      intent: "callback",
+      reply: `Got it, ${state.callback.phone}. What day and time works best for the callback?`
+    };
+  }
+
+  if (state.callback.phone && !state.callback.time) {
+    state.callback.time = transcript;
+    return {
+      intent: "callback",
+      reply: `Perfect. We'll call ${state.callback.phone} around ${transcript}. Anything else I can help with?`
     };
   }
 
@@ -160,7 +177,6 @@ async function aiAgentReply({ transcript, state }) {
     };
   }
 
-  // Fallback that moves the conversation forward
   return {
     intent: "continue",
     reply: "I can share your balance, set up a 3-month payment plan, or schedule a callback. What would you like to do?"
