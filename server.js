@@ -1,111 +1,256 @@
+/**
+ * VoiceCollect – Vonage Voice webhook server (v2: multi-turn + compliance)
+ * -------------------------------------------------------------------------
+ * Vonage Application: VoiceCollect (2ab73f54-7b9c-49c6-a52e-2cc062c36025)
+ * Number:             +1 463-216-5712
+ *
+ * Vonage settings:
+ *   Answer URL: https://voicecollect-webhook.onrender.com/webhooks/answer
+ *   Event URL:  https://voicecollect-webhook.onrender.com/webhooks/event
+ *
+ * Required env var on Render:
+ *   BASE_URL = https://voicecollect-webhook.onrender.com
+ */
+
 const express = require("express");
 const app = express();
-
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
-// Health check
-app.get("/", (req, res) => {
-  res.send("VoiceCollect webhook is running");
-});
+const PORT = process.env.PORT || 3000;
+const BASE_URL = (process.env.BASE_URL || "https://voicecollect-webhook.onrender.com").replace(/\/$/, "");
+const COMPANY = process.env.COMPANY_NAME || "VoiceCollect";
+const OUR_NUMBER = "14632165712";
+const CALLBACK_SPOKEN = "4 6 3, 2 1 6, 5 7 1 2";
+const MAX_VERIFY_ATTEMPTS = 2;
+const MAX_TURNS = 12;
 
-// ============================================
-// COMPLIANCE PLACEHOLDERS
-// (later these will call the Compliance Rules Engine)
-// ============================================
-function isWithinCallingWindow() {
-  // TODO: check debtor local time 8am-9pm
-  return true;
+const calls = new Map();
+
+function log(type, data = {}) {
+  console.log(JSON.stringify({ ts: new Date().toISOString(), type, ...data }));
+}
+function mask(num) {
+  const s = String(num || "");
+  return s.length > 4 ? "*".repeat(s.length - 4) + s.slice(-4) : s;
 }
 
-function hasExceededFrequency(fromNumber) {
-  // TODO: enforce 7-in-7 and other Reg F limits
-  return false;
+async function findAccountByPhone(phone) {
+  return {
+    id: "TEST-ACCOUNT-1",
+    firstName: "Test",
+    phoneLast4: String(phone || "").slice(-4),
+    zip: "46204",
+    timeZone: "America/Indiana/Indianapolis",
+    balance: 250.0,
+    creditor: "Example Creditor LLC"
+  };
 }
 
-function isOptedOut(fromNumber) {
-  // TODO: check opt-out list
-  return false;
+function isWithinCallingWindow(timeZone) {
+  try {
+    const hour = Number(
+      new Intl.DateTimeFormat("en-US", { hour: "numeric", hour12: false, timeZone })
+        .format(new Date())
+    ) % 24;
+    return hour >= 8 && hour < 21;
+  } catch {
+    return true;
+  }
 }
 
-// ============================================
-// ANSWER WEBHOOK
-// ============================================
-app.all("/webhooks/answer", (req, res) => {
-  const from = req.query.from || req.body.from || "unknown";
-  const to = req.query.to || req.body.to || "unknown";
-  console.log(`[ANSWER] from=${from} to=${to}`);
+async function complianceGate({ account, channel, direction }) {
+  if (direction === "inbound") return { allowed: true, reason: null };
+  if (!isWithinCallingWindow(account?.timeZone || "America/New_York"))
+    return { allowed: false, reason: "outside_8am_9pm" };
+  return { allowed: true, reason: null };
+}
 
-  // Compliance gates
-  if (isOptedOut(from)) {
-    return res.json([
-      { action: "talk", text: "You have previously requested that we stop calling this number. Goodbye.", language: "en-US" }
-    ]);
-  }
+function miniMiranda() {
+  return `This is ${COMPANY}. This communication is from a debt collector. This is an attempt to collect a debt, and any information obtained will be used for that purpose.`;
+}
 
-  if (!isWithinCallingWindow()) {
-    return res.json([
-      { action: "talk", text: "We are unable to complete this call at this time. Please try again during normal business hours. Goodbye.", language: "en-US" }
-    ]);
-  }
+const has = (re, t) => re.test(String(t || "").toLowerCase());
+const isOptOut = (t) => has(/\b(stop|don't call|do not call|remove me|opt out|unsubscribe|leave me alone)\b/, t);
+const isDispute = (t) => has(/\b(dispute|not my debt|don't owe|never owed|this isn't mine|fraud)\b/, t);
+const isYes = (t) => has(/\b(yes|yeah|yep|speaking|this is me|that's me|correct)\b/, t);
+const isNo = (t) => has(/\b(no|nope|wrong number|not here)\b/, t);
+const isLawyer = (t) => has(/\b(attorney|lawyer|represented)\b/, t);
+const digits = (t) => String(t || "").replace(/\D/g, "");
 
-  if (hasExceededFrequency(from)) {
-    return res.json([
-      { action: "talk", text: "We have reached our contact limit for this period. Goodbye.", language: "en-US" }
-    ]);
-  }
+const talk = (text) => ({ action: "talk", text, language: "en-US" });
 
-  // Identity confirmation + mini-Miranda style disclosure on first contact
-  // (AI agent will replace this static flow later)
-  const ncco = [
-    {
-      action: "talk",
-      text: "Hello. This is VoiceCollect calling regarding an important business matter. Please confirm if you are the person we are trying to reach.",
-      language: "en-US",
-      bargeIn: true
-    },
-    {
-      action: "input",
-      type: ["speech"],
-      speech: {
-        uuid: [req.query.uuid || ""],
-        endOnSilence: 2
-      },
-      eventUrl: [`${req.protocol}://${req.get("host")}/webhooks/input`]
+function listen(uuid, { maxDuration = 20 } = {}) {
+  return {
+    action: "input",
+    type: ["speech", "dtmf"],
+    eventUrl: [`${BASE_URL}/webhooks/input`],
+    speech: { uuid: [uuid], language: "en-US", endOnSilence: 1.5, maxDuration },
+    dtmf: { maxDigits: 5, timeOut: 6, submitOnHash: true }
+  };
+}
+
+function endCall(state, text, outcome) {
+  state.stage = "ended";
+  state.outcome = state.outcome || outcome;
+  return [talk(text)];
+}
+
+async function aiAgentReply({ transcript, state }) {
+  const a = state.account;
+  const t = String(transcript || "").toLowerCase();
+
+  if (/(how much|balance|owe|amount)/.test(t))
+    return { intent: "balance", reply: `Your current balance with ${a.creditor} is ${a.balance.toFixed(2)} dollars. Would you like to hear payment options?` };
+
+  if (/(option|plan|installment|payment|pay)/.test(t))
+    return { intent: "payment_options", reply: "You can pay in full, or set up a monthly plan. Which works better for you?" };
+
+  if (/(will pay|i'll pay|can pay|pay in full|monthly|plan works)/.test(t))
+    return { intent: "promise_to_pay", reply: "Great. I'll note that, and we'll send a secure payment link. Is there anything else I can help with?" };
+
+  if (/(call me back|later|busy|not a good time)/.test(t))
+    return { intent: "callback", reply: "No problem. What day and time is best to reach you?" };
+
+  if (/(bye|that's all|nothing else|no thanks)/.test(t))
+    return { intent: "end", reply: "Thank you for your time today." };
+
+  return { intent: "continue", reply: "I can tell you your balance, go over payment options, or set up a payment plan. What would you like to do?" };
+}
+
+app.get("/", (req, res) => res.send("VoiceCollect webhook v2 is running"));
+
+app.all("/webhooks/answer", async (req, res) => {
+  const p = { ...req.query, ...req.body };
+  const uuid = p.uuid;
+  const direction = String(p.to || "").endsWith(OUR_NUMBER.slice(-10)) ? "inbound" : "outbound";
+  const consumerPhone = direction === "inbound" ? p.from : p.to;
+
+  log("call_answer", { uuid, direction, consumer: mask(consumerPhone) });
+
+  try {
+    const account = await findAccountByPhone(consumerPhone);
+    const gate = await complianceGate({ account, channel: "voice", direction });
+
+    if (!gate.allowed) {
+      log("compliance_block", { uuid, reason: gate.reason });
+      return res.json([talk("Sorry, we can't take this call right now. Goodbye.")]);
     }
-  ];
 
-  // TODO: Replace the static talk + input above with a call to your AI agent
-  // Example future flow:
-  // const aiResponse = await callAIAgent({ from, to, conversationHistory });
-  // return res.json(aiResponse.ncco);
+    const state = {
+      uuid, from: p.from, to: p.to, direction, account,
+      stage: "confirm_party", verifyAttempts: 0, verified: false,
+      miniMirandaGiven: false, turns: [], outcome: null,
+      flags: { optOut: false, dispute: false, thirdParty: false },
+      startedAt: new Date().toISOString()
+    };
+    calls.set(uuid, state);
 
-  res.json(ncco);
+    const greeting =
+      direction === "inbound"
+        ? `Thank you for calling ${COMPANY}. This call may be recorded. Are you calling about your own account? Please say yes or no.`
+        : `Hello, this is the ${COMPANY} automated assistant. This call may be recorded. I'm trying to reach ${account?.firstName || "the account holder"}. Is this ${account?.firstName || "them"}? Please say yes or no.`;
+
+    state.turns.push({ role: "agent", text: greeting, ts: Date.now() });
+    return res.json([talk(greeting), listen(uuid, { maxDuration: 8 })]);
+  } catch (err) {
+    log("answer_error", { uuid, error: err.message });
+    return res.json([talk("Sorry, we're having technical difficulties. Please call back later. Goodbye.")]);
+  }
 });
 
-// ============================================
-// EVENT WEBHOOK
-// ============================================
+app.post("/webhooks/input", async (req, res) => {
+  const uuid = req.body.uuid;
+  const state = calls.get(uuid);
+  const transcript = req.body.speech?.results?.[0]?.text || req.body.dtmf?.digits || "";
+
+  if (!state) return res.json([talk("Sorry, something went wrong. Please call us back. Goodbye.")]);
+
+  state.turns.push({ role: "caller", text: transcript, ts: Date.now() });
+  log("call_input", { uuid, stage: state.stage, transcript });
+
+  const reply = (ncco) => {
+    const said = ncco.filter((x) => x.action === "talk").map((x) => x.text).join(" ");
+    if (said) state.turns.push({ role: "agent", text: said, ts: Date.now() });
+    return res.json(ncco);
+  };
+
+  if (isOptOut(transcript)) {
+    state.flags.optOut = true;
+    log("opt_out", { uuid });
+    return reply(endCall(state, "Understood. We'll stop calling this number. Goodbye.", "opt_out"));
+  }
+
+  if (isLawyer(transcript)) {
+    log("attorney_represented", { uuid });
+    return reply(endCall(state, "Thank you. Please have your attorney contact us. Goodbye.", "attorney_represented"));
+  }
+
+  if (state.stage === "confirm_party") {
+    if (isYes(transcript)) {
+      state.stage = "verify";
+      return reply([
+        talk("Thanks. To protect your privacy, please say or enter the last four digits of the phone number on your account."),
+        listen(uuid, { maxDuration: 10 })
+      ]);
+    }
+    if (isNo(transcript)) {
+      state.flags.thirdParty = true;
+      return reply(endCall(state, `Thank you. Please ask them to call ${COMPANY} at ${CALLBACK_SPOKEN}. Goodbye.`, "third_party"));
+    }
+    return reply([talk("Sorry, I didn't catch that. Please say yes or no."), listen(uuid, { maxDuration: 8 })]);
+  }
+
+  if (state.stage === "verify") {
+    const d = digits(transcript);
+    const ok = (d.length >= 4 && d.slice(-4) === state.account.phoneLast4) || (d.length === 5 && d === state.account.zip);
+
+    if (!ok) {
+      state.verifyAttempts += 1;
+      if (state.verifyAttempts >= MAX_VERIFY_ATTEMPTS) {
+        return reply(endCall(state, `I'm sorry, I wasn't able to verify the account. Please call us at ${CALLBACK_SPOKEN}. Goodbye.`, "verify_failed"));
+      }
+      return reply([talk("That didn't match. Please try again, or say your 5 digit ZIP code instead."), listen(uuid, { maxDuration: 10 })]);
+    }
+
+    state.verified = true;
+    state.stage = "conversation";
+    state.miniMirandaGiven = true;
+    log("verified_and_disclosed", { uuid });
+
+    return reply([
+      talk(`Thank you, ${state.account.firstName}.`),
+      talk(miniMiranda()),
+      talk(`I'm calling about your account with ${state.account.creditor}. I can tell you your balance, go over payment options, or set up a plan. How can I help?`),
+      listen(uuid)
+    ]);
+  }
+
+  if (state.stage === "conversation") {
+    if (isDispute(transcript)) {
+      state.flags.dispute = true;
+      log("dispute", { uuid });
+      return reply(endCall(state, "Thank you for telling us. I've noted your dispute. We'll pause collection and mail you written verification of the debt. Goodbye.", "dispute"));
+    }
+
+    if (state.turns.length > MAX_TURNS * 2) {
+      return reply(endCall(state, `Thanks for your time. If you have more questions, call us at ${CALLBACK_SPOKEN}. Goodbye.`, "max_turns"));
+    }
+
+    const { reply: text, intent } = await aiAgentReply({ transcript, state });
+    log("agent_reply", { uuid, intent, text });
+
+    if (intent === "end") return reply(endCall(state, `${text} Goodbye.`, state.outcome || "completed"));
+    return reply([talk(text), listen(uuid)]);
+  }
+
+  return reply(endCall(state, "Thank you. Goodbye.", "ended"));
+});
+
 app.all("/webhooks/event", (req, res) => {
-  console.log("[EVENT]", JSON.stringify(req.body, null, 2));
-  // TODO: log to CRM (Monday / Zoho / Salesforce) and Compliance Rules Engine
+  const e = { ...req.query, ...req.body };
+  log("call_event", { uuid: e.uuid, status: e.status, direction: e.direction, from: mask(e.from), to: mask(e.to), duration: e.duration });
   res.sendStatus(200);
 });
 
-// Placeholder for speech input results (AI agent will use this)
-app.all("/webhooks/input", (req, res) => {
-  console.log("[INPUT]", JSON.stringify(req.body, null, 2));
-  // TODO: send speech result to AI agent and return next NCCO
-  res.json([
-    {
-      action: "talk",
-      text: "Thank you. An agent will follow up shortly. Goodbye.",
-      language: "en-US"
-    }
-  ]);
-});
-
-const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => {
-  console.log(`VoiceCollect webhook listening on port ${PORT}`);
-});
+app.listen(PORT, () => log("server_started", { port: PORT, baseUrl: BASE_URL }));
