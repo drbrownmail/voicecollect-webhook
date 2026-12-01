@@ -115,7 +115,7 @@ async function aiAgentReply({ transcript, state }) {
     state.offered.options = true;
     return {
       intent: "payment_options",
-      reply: "You can pay the full balance today, or set up a monthly payment plan. Which would you prefer?"
+      reply: "You can pay the full balance today, or set up a 3-month payment plan. Which would you prefer?"
     };
   }
 
@@ -127,13 +127,13 @@ async function aiAgentReply({ transcript, state }) {
     };
   }
 
-  if (/(monthly|plan|installment|payment plan)/.test(t) && state.offered.options && !state.offered.monthlyAmount) {
+  if (/(monthly|plan|installment|payment plan|3 month|three month)/.test(t) && state.offered.options && !state.offered.monthlyAmount) {
     state.offered.monthlyAmount = true;
-    // Simple example calculation — replace with real logic later
-    const monthly = Math.ceil(a.balance / 6);
+    // 3-month plan only (initial offer)
+    const monthly = Math.ceil(a.balance / 3);
     return {
       intent: "monthly_amount",
-      reply: `A typical 6-month plan would be about ${monthly} dollars per month. Would you like to set that up?`
+      reply: `A 3-month plan would be about ${monthly} dollars per month. Would you like to set that up?`
     };
   }
 
@@ -141,7 +141,7 @@ async function aiAgentReply({ transcript, state }) {
     state.outcome = "promise_to_pay";
     return {
       intent: "promise_to_pay",
-      reply: "Perfect. I've noted a monthly plan. We'll send the payment details shortly. Anything else I can help with?"
+      reply: "Perfect. I've noted a 3-month payment plan. We'll send the payment details shortly. Anything else I can help with?"
     };
   }
 
@@ -163,7 +163,7 @@ async function aiAgentReply({ transcript, state }) {
   // Fallback that moves the conversation forward
   return {
     intent: "continue",
-    reply: "I can share your balance, set up a payment plan, or schedule a callback. What would you like to do?"
+    reply: "I can share your balance, set up a 3-month payment plan, or schedule a callback. What would you like to do?"
   };
 }
 app.get("/", (req, res) => res.send("VoiceCollect webhook v2 is running"));
