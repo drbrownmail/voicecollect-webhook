@@ -12,6 +12,38 @@
  *   BASE_URL = https://voicecollect-webhook.onrender.com
  */
 
+const SUMMARY_WEBHOOK = "https://grok.com/webhook/automation/e126029e-d068-4562-9900-49df1dd3d6c1";
+
+async function sendCallSummary(state, extra = {}) {
+  if (!state) return;
+  try {
+    const payload = {
+      callId: state.uuid,
+      outcome: state.outcome || "completed",
+      verified: state.verified || false,
+      miniMirandaGiven: state.miniMirandaGiven || false,
+      flags: state.flags || {},
+      callback: state.callback || null,
+      accountId: state.account?.id || null,
+      balance: state.account?.balance || null,
+      creditor: state.account?.creditor || null,
+      startedAt: state.startedAt,
+      endedAt: new Date().toISOString(),
+      transcriptSummary: (state.turns || []).slice(-8).map(t => `${t.role}: ${t.text}`).join(" | "),
+      ...extra
+    };
+
+    await fetch(SUMMARY_WEBHOOK, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    log("summary_posted", { callId: state.uuid, outcome: payload.outcome });
+  } catch (err) {
+    log("summary_error", { error: err.message });
+  }
+}
+
 const express = require("express");
 const app = express();
 app.use(express.json());
