@@ -355,7 +355,17 @@ app.all("/webhooks/event", async (req, res) => {
     const state = calls.get(e.uuid);
     if (state) {
       state.outcome = state.outcome || e.status;
-      await sendCallSummary(state, { durationSec: Number(e.duration || 0), finalStatus: e.status });
+
+      // Only email on callbacks or payment promises
+      const shouldEmail = 
+        state.outcome === "callback_requested" || 
+        state.outcome === "promise_to_pay" ||
+        (state.callback && state.callback.phone);
+
+      if (shouldEmail) {
+        await sendCallSummary(state, { durationSec: Number(e.duration || 0), finalStatus: e.status });
+      }
+
       calls.delete(e.uuid);
     }
   }
